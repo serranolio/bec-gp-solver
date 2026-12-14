@@ -16,6 +16,10 @@ The TOML file is structured as:
     [geometry]    — grid sizes, box size factors
     [lattice]     — ramp duration in ms
     [detuning]    — ramp duration in ms
+    [detuning_modulation] — (optional) A sin(2π f t) on top of the detuning
+    [lattice_phase] — (optional) lattice phase φ(t) in radians: linear ramp
+                    phase_start → phase_end over [sweep].ramp_time_ms plus
+                    phase_amplitude sin(2π phase_frequency_hz t)
     [ground_state]— imaginary-time cooling parameters
     [simulation]  — real-time parameters and list of observables to save
     [projector]   — e_cut of the c-field region in recoil energies
@@ -275,6 +279,44 @@ def _build_detuning_ramp(cfg, t_unit):
     return detuning
 
 
+def _build_lattice_phase(cfg, t_unit):
+    """
+    Lattice phase φ(t) in radians, V_lattice = 2 Ω_l sin²(k_l z + φ).
+
+    From the optional [lattice_phase] section (all keys default to 0):
+        phase_start, phase_end — linear ramp over [sweep].ramp_time_ms
+                                 (a sudden jump for ramp_time_ms = 0)
+        phase_amplitude        — A of the shaking A sin(ω t), radians
+        phase_frequency_hz     — f, ω = 2π f × t_unit (per recoil time unit)
+    The shaking starts at t = 0, so the ground state sees phase_start only.
+
+    Returns a float when φ is constant (no per-step cost), else a callable
+    of t carrying `modulation_omega` (ω, or 0 without shaking) so the time
+    step can resolve the shaking.
+    """
+    ph = cfg.get('lattice_phase', {})
+    phi_start = ph.get('phase_start', 0.0)
+    phi_end   = ph.get('phase_end', phi_start)
+    amp       = ph.get('phase_amplitude', 0.0)
+    omega     = 2 * pi * ph.get('phase_frequency_hz', 0.0) * t_unit
+
+    if phi_end == phi_start and (amp == 0 or omega == 0):
+        return float(phi_start)
+
+    t_ramp = cfg['sweep']['ramp_time_ms'] * 1e-3 / t_unit
+    ramp   = _linear_ramp(phi_start, phi_end, t_ramp)
+
+    if amp == 0 or omega == 0:
+        ramp.modulation_omega = 0.0
+        return ramp
+
+    def phase(t):
+        return ramp(t) + amp * np.sin(omega * t)
+
+    phase.modulation_omega = omega
+    return phase
+
+
 # =============================================================================
 # Public API
 # =============================================================================
@@ -293,7 +335,8 @@ def load_config(path):
     geo        : Geometry instance
     rhs_kwargs : dict — unpack directly into get_rhs():
                    n_components, sigma_z, detuning, q_zeeman, omega_r,
-                   g_matrix, n_atoms, wx, wy, wz, lattice_strength, k_l
+                   g_matrix, n_atoms, wx, wy, wz, lattice_strength, k_l,
+                   lattice_phase, homogeneous, v_trap_max
                  Note: 'mode' is NOT included — set it explicitly when
                  calling get_rhs() since it differs between ground state
                  (imaginary) and real-time runs.
@@ -318,6 +361,7 @@ def load_config(path):
     # build ramp callables
     lattice_strength = _build_lattice_ramp(cfg, d['t_unit'])
     detuning         = _build_detuning_ramp(cfg, d['t_unit'])
+    lattice_phase    = _build_lattice_phase(cfg, d['t_unit'])
 
     # print summary
     sweep = cfg['sweep']
@@ -332,6 +376,12 @@ def load_config(path):
     logger.info(f"  delta       : {sweep['delta_start_hz']} → {sweep['delta_end_hz']} Hz")
     logger.info(f"  omega_l     : {sweep['omega_l_start']} → {sweep['omega_l_end']}")
     logger.info(f"  omega_r     : {d['omega_r']}")
+    if 'lattice_phase' in cfg:
+        ph = cfg['lattice_phase']
+        start = ph.get('phase_start', 0.0)
+        logger.info(f"  lattice phase: {start} → {ph.get('phase_end', start)} rad, "
+                    f"shaking A = {ph.get('phase_amplitude', 0.0)} rad, "
+                    f"f = {ph.get('phase_frequency_hz', 0.0)} Hz")
 
     v_max = cfg['trap'].get('v_max')
     if v_max is not None and v_max < 2 * d['mu']:
@@ -351,6 +401,7 @@ def load_config(path):
         wz               = d['wz'],
         lattice_strength = lattice_strength,
         k_l              = d['k_l'],
+        lattice_phase    = lattice_phase,
         homogeneous      = cfg['trap'].get('homogeneous', False),
         v_trap_max       = cfg['trap'].get('v_max'),
     )

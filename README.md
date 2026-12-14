@@ -29,7 +29,10 @@ i ∂ψ_i/∂t = [-∇² + 2(σ_z)_i(-i∂/∂z) + (σ_z)_i² + Δ_i + q_i] ψ_i
 where σ_z encodes spin-orbit coupling, Ω is the tridiagonal Rabi coupling
 matrix, Δ is the detuning diagonal, q is the quadratic Zeeman shift per
 component, g_ij is the N×N interaction matrix, V_trap is the harmonic trap,
-and V_lattice = 2 Ω_L sin²(k_L z) is the optical lattice.
+and V_lattice = 2 Ω_L sin²(k_L z + φ) is the optical lattice. The depth Ω_L
+and the phase φ can both depend on time (see `[lattice_phase]` in
+`configs/base.toml`: a linear ramp of φ moves the lattice, a sinusoidal term
+shakes it).
 
 Ground states are found via imaginary-time evolution: replacing i∂/∂t with
 ∂/∂t and subtracting the chemical potential μ = ⟨H⟩/⟨ψ|ψ⟩ at each step
@@ -179,7 +182,7 @@ python run_simulation.py \
 ### Step 4 — Ground state caching
 
 The ground state depends only on the initial trap, scattering lengths, and
-initial lattice depth and detuning — not on the ramp parameters or the sample
+initial lattice depth, lattice phase and detuning — not on the ramp parameters or the sample
 index. The first job to need a given ground state computes it via
 imaginary-time cooling with `solve_ivp` and saves the result to
 `ground_states/`. All subsequent jobs with the same initial physics load it

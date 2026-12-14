@@ -92,6 +92,21 @@ step_size = 0.02      # RK4 step for imaginary time (recoil units), checked agai
 # frequency_hz  = 500.0
 
 # =============================================================================
+# Lattice phase (optional)
+# =============================================================================
+# V_lattice = 2 Ω_l sin²(k_l z + φ(t)), φ in radians; the minima sit at
+# z = (nπ - φ)/k_l. All keys default to 0 (and phase_end to phase_start):
+#   φ(t) = phase_start → phase_end  (linear over [sweep].ramp_time_ms,
+#                                    a jump for ramp_time_ms = 0)
+#          + phase_amplitude sin(2π phase_frequency_hz t)   (shaking)
+# The ground state uses φ(0) = phase_start; the shaking starts at t = 0.
+# [lattice_phase]
+# phase_start        = 0.0
+# phase_end          = 3.14159
+# phase_amplitude    = 0.1
+# phase_frequency_hz = 500.0
+
+# =============================================================================
 # Real-time simulation
 # =============================================================================
 [simulation]

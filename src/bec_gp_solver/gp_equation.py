@@ -18,7 +18,8 @@ where:
     Ω        : 2D array (n_comp, n_comp) — Rabi coupling matrix
     g_ij     : 2D array (n_comp, n_comp) — interaction matrix
     V_trap   : Σ_k (w_k r_k)² / 4   (harmonic trap, geometry-dependent)
-    V_lattice: 2 * lattice_strength * sin²(k_l * z)
+    V_lattice: 2 * lattice_strength * sin²(k_l * z + lattice_phase)
+               (strength and phase may both depend on time)
 
 Time evolution:
     Real time      — dψ/dt = -i H[ψ]
@@ -31,7 +32,7 @@ Public API
 ----------
 get_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
         g_matrix, n_atoms, wx, wy, wz, lattice_strength, k_l,
-        mode) -> callable(t, psi)
+        mode, lattice_phase) -> callable(t, psi)
 
     Takes all physical parameters, closes over them, and returns a
     function rhs(t, psi) ready to pass directly to the RK4 integrator.
@@ -91,17 +92,36 @@ def _build_trap_potential(geo, wx, wy, wz, v_max=None):
     return U.reshape(-1)
 
 
-def _build_lattice_potential(geo, lattice_strength, k_l):
+def _build_lattice_potential(geo, lattice_strength, k_l, lattice_phase=0.0):
     """
-    V_lattice = 2 * Ω_l * sin²(k_l * z).
-    The spatial profile sin²(k_l * z) is computed once.
+    V_lattice = 2 * Ω_l * sin²(k_l * z + φ).
+
+    Ω_l and φ are floats or callables of t. The minima sit at
+    z = (nπ - φ) / k_l, so increasing φ moves the lattice towards -z.
+    With a static φ the profile 2 sin²(k_l z + φ) is computed once. With a
+    time-dependent φ it is rebuilt from cached cos(2 k_l z), sin(2 k_l z):
+        2 sin²(k_l z + φ) = 1 - cos(2 k_l z) cos 2φ + sin(2 k_l z) sin 2φ.
     Returns a 1D array (static) or callable(t) -> 1D array (time-dependent).
     """
-    profile = (2 * np.sin(k_l * geo.grids[-1])**2).reshape(-1)
-    if callable(lattice_strength):
-        return lambda t: lattice_strength(t) * profile
-    else:
+    z = geo.grids[-1]
+    if not callable(lattice_phase):
+        profile = (2 * np.sin(k_l * z + lattice_phase)**2).reshape(-1)
+        if callable(lattice_strength):
+            return lambda t: lattice_strength(t) * profile
         return lattice_strength * profile
+
+    cos2 = np.cos(2 * k_l * z).reshape(-1)
+    sin2 = np.sin(2 * k_l * z).reshape(-1)
+    if callable(lattice_strength):
+        strength = lattice_strength
+    else:
+        strength = lambda t: lattice_strength
+
+    def lattice(t):
+        phi = 2 * lattice_phase(t)
+        return strength(t) * (1 - np.cos(phi) * cos2 + np.sin(phi) * sin2)
+
+    return lattice
 
 
 def _build_rabi_matrix(n_components, omega_r):
@@ -138,14 +158,15 @@ def _H_interaction(psi, g_matrix, n_atoms):
 
 def _static_terms(geo, n_components, detuning, q_zeeman, omega_r, g_matrix,
                   wx, wy, wz, lattice_strength, k_l, homogeneous, projector,
-                  v_trap_max=None):
+                  v_trap_max=None, lattice_phase=0.0):
     """
     Resolve every parameter once. Time-dependent terms are returned as
     callables of t (static ones wrapped in trivial lambdas) and a missing
     projector as the identity, so closure bodies need no branching.
     """
     delta_fn   = _build_detuning_diagonal(n_components, detuning)
-    lattice_fn = _build_lattice_potential(geo, lattice_strength, k_l)
+    lattice_fn = _build_lattice_potential(geo, lattice_strength, k_l,
+                                          lattice_phase)
     if not callable(delta_fn):
         delta_static = delta_fn
         delta_fn = lambda t: delta_static
@@ -191,7 +212,7 @@ def _make_H_rest(terms, n_atoms):
 def get_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
             g_matrix, n_atoms, wx=0.0, wy=0.0, wz=0.0,
             lattice_strength=0.0, k_l=0.0, mode='real', homogeneous=False,
-            projector=None, v_trap_max=None):
+            projector=None, v_trap_max=None, lattice_phase=0.0):
     """
     Build and return the RHS function rhs(t, psi) for the GP equation.
 
@@ -212,6 +233,8 @@ def get_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
     wx, wy, wz       : float — trap frequencies in recoil units
     lattice_strength : float or callable(t) -> float
     k_l              : float — lattice wavevector
+    lattice_phase    : float or callable(t) -> float — lattice phase φ in
+                       V_lattice = 2 Ω_l sin²(k_l z + φ), radians; default 0
     mode             : 'real' or 'imaginary'
     homogeneous      : bool — if True, set the trap potential to zero
                        (lattice is unaffected); default False
@@ -232,7 +255,7 @@ def get_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
     _dv      = geo.dv
     T = _static_terms(geo, n_components, detuning, q_zeeman, omega_r, g_matrix,
                       wx, wy, wz, lattice_strength, k_l, homogeneous, projector,
-                      v_trap_max)
+                      v_trap_max, lattice_phase)
     _q_zeeman, _Omega, _g_matrix, _V_trap = (T['q_zeeman'], T['Omega'],
                                              T['g_matrix'], T['V_trap'])
     _delta_fn, _V_lattice_fn, _project   = (T['delta_fn'], T['lattice_fn'],
@@ -266,7 +289,7 @@ def get_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
 def get_ip_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
                g_matrix, n_atoms, wx=0.0, wy=0.0, wz=0.0,
                lattice_strength=0.0, k_l=0.0, mode='real', homogeneous=False,
-               projector=None, v_trap_max=None):
+               projector=None, v_trap_max=None, lattice_phase=0.0):
     """
     Split the GP equation for the interaction-picture integrator (RK4IP):
 
@@ -298,7 +321,7 @@ def get_ip_rhs(geo, n_components, sigma_z, detuning, q_zeeman, omega_r,
     _dv = geo.dv
     T = _static_terms(geo, n_components, detuning, q_zeeman, omega_r, g_matrix,
                       wx, wy, wz, lattice_strength, k_l, homogeneous, projector,
-                      v_trap_max)
+                      v_trap_max, lattice_phase)
     _project = T['project']
     _H_rest  = _make_H_rest(T, n_atoms)
 
@@ -327,7 +350,7 @@ def estimate_max_energy(geo, psi, times=(0.0,), projector=None, *,
                         n_components, sigma_z, detuning, q_zeeman, omega_r,
                         g_matrix, n_atoms, wx=0.0, wy=0.0, wz=0.0,
                         lattice_strength=0.0, k_l=0.0, homogeneous=False,
-                        kinetic=True, v_trap_max=None):
+                        kinetic=True, v_trap_max=None, lattice_phase=0.0):
     """
     Upper bound on |E| for the Hamiltonian of get_rhs(), used to choose a
     stable time step. Takes the same keyword arguments as get_rhs().
@@ -366,7 +389,8 @@ def estimate_max_energy(geo, psi, times=(0.0,), projector=None, *,
                     else energies).max()
 
     delta_fn   = _build_detuning_diagonal(n_components, detuning)
-    lattice_fn = _build_lattice_potential(geo, lattice_strength, k_l)
+    lattice_fn = _build_lattice_potential(geo, lattice_strength, k_l,
+                                          lattice_phase)
     V_trap     = (np.zeros_like(geo.dv) if homogeneous
                   else _build_trap_potential(geo, wx, wy, wz, v_trap_max))
 

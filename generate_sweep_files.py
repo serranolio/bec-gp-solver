@@ -16,7 +16,7 @@ still be swept by declaring their section in SECTION_OF below.
 Two index files are written to --out:
   job_list.txt     — one line per config (all jobs, for submit.sh)
   gs_job_list.txt  — one line per unique (delta_start_hz, omega_l_start,
-                     omega_r) combination (for submit_gs.sh; avoids redundant
+                     omega_r, phase_start) combination (for submit_gs.sh; avoids redundant
                      ground-state computations when only ramp_time or sample
                      varies, while still recomputing when the ground state
                      itself changes)
@@ -50,6 +50,10 @@ SWEEP = {
     'omega_r'        : [2.7],
     'amplitude_hz'   : [0.0],          # detuning modulation A (Hz), [detuning_modulation]
     'frequency_hz'   : [0.0],          # detuning modulation f (Hz), [detuning_modulation]
+    'phase_start'        : [0.0],      # lattice phase at t = 0 (rad), [lattice_phase]
+    'phase_end'          : [0.0],      # lattice phase after the ramp (rad), [lattice_phase]
+    'phase_amplitude'    : [0.0],      # lattice shaking amplitude (rad), [lattice_phase]
+    'phase_frequency_hz' : [0.0],      # lattice shaking frequency (Hz), [lattice_phase]
 }
 
 # Sweep keys default to the [sweep] section. Keys that live in a different
@@ -58,6 +62,10 @@ SECTION_OF = {
     'omega_r'      : 'spin_orbit',
     'amplitude_hz' : 'detuning_modulation',
     'frequency_hz' : 'detuning_modulation',
+    'phase_start'        : 'lattice_phase',
+    'phase_end'          : 'lattice_phase',
+    'phase_amplitude'    : 'lattice_phase',
+    'phase_frequency_hz' : 'lattice_phase',
 }
 
 def generate_sweep(base_path, out_dir):
@@ -73,7 +81,7 @@ def generate_sweep(base_path, out_dir):
     values = list(SWEEP.values())
 
     job_paths = []
-    gs_job_paths = []          # one entry per unique (delta_start_hz, omega_l_start)
+    gs_job_paths = []          # one entry per unique ground state (see gs_key)
     seen_gs_keys = set()
 
     for i, combo in enumerate(product(*values)):
@@ -97,6 +105,7 @@ def generate_sweep(base_path, out_dir):
             cfg['sweep']['delta_start_hz'],
             cfg['sweep']['omega_l_start'],
             cfg['spin_orbit']['omega_r'],
+            cfg.get('lattice_phase', {}).get('phase_start', 0.0),
         )
         if gs_key not in seen_gs_keys:
             seen_gs_keys.add(gs_key)

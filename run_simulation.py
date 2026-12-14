@@ -152,19 +152,30 @@ def _gs_cache_key(cfg):
     # (PGPE and SPGPE share the projected ground state)
     if _sim_mode(cfg) in PROJECTED_MODES:
         physics['e_cut'] = cfg['projector']['e_cut']
+    # likewise the lattice phase at t = 0 enters the key only when nonzero
+    phi0 = _initial_lattice_phase(cfg)
+    if phi0 != 0:
+        physics['lattice_phase'] = phi0
     blob = str(sorted(str(physics))).encode()
     return hashlib.md5(blob).hexdigest()[:10]
+
+
+def _initial_lattice_phase(cfg):
+    """Lattice phase at t = 0 (radians): [lattice_phase].phase_start or 0."""
+    return cfg.get('lattice_phase', {}).get('phase_start', 0.0)
 
 
 def _gs_filename(cfg):
     sweep   = cfg['sweep']
     omega_r = cfg['spin_orbit']['omega_r']
     key     = _gs_cache_key(cfg)
+    phi0    = _initial_lattice_phase(cfg)
     name  = (f"gs"
              f"_delta_{sweep['delta_start_hz']:.2f}hz"
              f"_omegaL_{sweep['omega_l_start']:.2f}"
              f"_omegaR_{omega_r:.2f}"
-             f"_{key}.npy")
+             + (f"_phi_{phi0:.3f}" if phi0 != 0 else "")
+             + f"_{key}.npy")
     return name
 
 
@@ -484,28 +495,36 @@ def build_output_stem(cfg):
             f"_df_{s['delta_end_hz']:.0f}hz"
             f"_omli_{s['omega_l_start']:.2f}"
             f"_omlf_{s['omega_l_end']:.2f}")
+    ph = cfg.get('lattice_phase')
+    if ph is not None:
+        start = ph.get('phase_start', 0.0)
+        stem += (f"_phi_{start:g}_{ph.get('phase_end', start):g}"
+                 f"_shake_{ph.get('phase_amplitude', 0.0):g}"
+                 f"_{ph.get('phase_frequency_hz', 0.0):g}hz")
     mod = cfg.get('detuning_modulation', {})
     stem += (f"_mod_{mod.get('amplitude_hz', 0.0):g}hz"
              f"_{mod.get('frequency_hz', 0.0):g}hz")
     return stem
 
 
-def _cap_dt_for_modulation(dt, detuning, requested):
+def _cap_dt_for_modulation(dt, detuning, requested, lattice_phase=None):
     """
-    Keep at least 20 steps per period of a sinusoidal detuning. A default
-    dt is reduced to that; a requested dt above it is kept with a warning.
+    Keep at least 20 steps per period of the fastest sinusoidal drive (the
+    detuning modulation or the lattice-phase shaking). A default dt is
+    reduced to that; a requested dt above it is kept with a warning.
     """
-    omega = getattr(detuning, 'modulation_omega', 0.0)
+    omega = max(getattr(detuning, 'modulation_omega', 0.0),
+                getattr(lattice_phase, 'modulation_omega', 0.0))
     if omega <= 0:
         return dt
     cap = 2 * pi / (20 * omega)
     if dt <= cap:
         return dt
     if requested is None:
-        logger.info(f"Detuning modulation: dt reduced to {cap:.4g} "
+        logger.info(f"Modulation: dt reduced to {cap:.4g} "
                     f"(20 steps per period {2 * pi / omega:.4g})")
         return cap
-    logger.warning(f"dt={dt:.4g} resolves the detuning modulation (period "
+    logger.warning(f"dt={dt:.4g} resolves the modulation (period "
                    f"{2 * pi / omega:.4g}) with fewer than 20 steps per period.")
     return dt
 
@@ -623,7 +642,8 @@ def run(config_path,
                                   res['exchange_damping'], **rhs_kwargs)
         dt    = resolve_dt(sim.get('dt'), e_max,
                            t_total=t_total + res['t_equilibrate'])
-        dt    = _cap_dt_for_modulation(dt, rhs_kwargs['detuning'], sim.get('dt'))
+        dt    = _cap_dt_for_modulation(dt, rhs_kwargs['detuning'], sim.get('dt'),
+                                       rhs_kwargs.get('lattice_phase'))
         rates, rhs_N, step_hook = get_spgpe_rhs(
             geo, projector, rng, res['temperature'], res['mu'], res['gamma'],
             res['energy_damping'], res['exchange_damping'], **rhs_kwargs)
@@ -638,7 +658,8 @@ def run(config_path,
         e_max        = estimate_max_energy(geo, psi0, (0.0, t_total), rhs_projector,
                                            kinetic=False, **rhs_kwargs)
         dt           = resolve_dt(sim.get('dt'), e_max, t_total=t_total)
-        dt           = _cap_dt_for_modulation(dt, rhs_kwargs['detuning'], sim.get('dt'))
+        dt           = _cap_dt_for_modulation(dt, rhs_kwargs['detuning'], sim.get('dt'),
+                                              rhs_kwargs.get('lattice_phase'))
         rates, rhs_N = get_ip_rhs(geo=geo, mode='real', projector=rhs_projector,
                                   **rhs_kwargs)
 
